@@ -1,0 +1,355 @@
+---
+title: "01 - Data Understanding"
+---
+
+```{r }
+# -------------------------------------------------------------------
+# Global chunk options
+# -------------------------------------------------------------------
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+
+# -------------------------------------------------------------------
+# Load required libraries
+# NOTE: Install missing packages with:
+# install.packages(c("readr","dplyr","ggplot2","purrr","here","janitor","skimr","naniar"))
+# -------------------------------------------------------------------
+library(tidyverse) # Data manipulation and plotting
+library(here) # robust file paths inside the repository
+library(janitor) # clean column names
+library(skimr) # quick profiling
+library(naniar) # missingness summaries and plots
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Data acquisition check (local file)
+# -------------------------------------------------------------------
+
+# Define key paths (raw data + outputs)
+raw_path <- here("data", "raw", "cardio_train.csv")
+
+results_dir <- here("reports", "results")
+figures_dir <- here("reports", "figures")
+
+# Create output directories if they do not exist
+if (!dir.exists(results_dir)) 
+  dir.create(results_dir, recursive = TRUE)
+if (!dir.exists(figures_dir)) 
+  dir.create(figures_dir, recursive = TRUE)
+
+# Validate that the raw dataset exists
+if (!file.exists(raw_path))
+  stop("Raw dataset not found. Please place cardio_train.csv in: data/raw/")
+
+list(
+raw_path = raw_path,
+results_dir = results_dir,
+figures_dir = figures_dir
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Load dataset
+# -------------------------------------------------------------------
+
+# Load the raw dataset
+df_raw <- readr::read_delim(
+file = raw_path,
+delim = ";",
+trim_ws = TRUE,
+show_col_types = FALSE
+) %>%
+janitor::clean_names()
+
+# Preview
+head(df_raw)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Basic structure and dimensions
+# -------------------------------------------------------------------
+
+# Dataset dimensions 
+# Dim
+dims <- tibble::tibble(
+rows = nrow(df_raw),
+cols = ncol(df_raw)
+)
+
+dims
+
+# Save dimensions for reporting
+readr::write_csv(dims, here("reports", "results", "dataset_dimensions.csv"))
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Columns names (cleaned)
+# -------------------------------------------------------------------
+colnames(df_raw)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Basic profiling summary
+# -------------------------------------------------------------------
+skim_profile <- skimr::skim(df_raw)
+skim_profile
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Missing values analysis
+# -------------------------------------------------------------------
+
+# Missingness summary by variable
+missing_summary <- naniar::miss_var_summary(df_raw) %>%
+dplyr::arrange(dplyr::desc(pct_miss))
+
+missing_summary
+
+#Save missingness summary
+readr::write_csv(missing_summary,here::here("reports", "results", "missingness_summary.csv"))
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Missingness plot
+# -------------------------------------------------------------------
+p_miss <- naniar::gg_miss_var(df_raw) +
+ggplot2::labs(
+title = "Valores faltantes por variable",
+x = "Variables",
+y = "Número de valores faltantes"
+) +
+ggplot2::theme_minimal(base_size = 12) +
+ggplot2::theme(plot.title = element_text(hjust = 0.5))
+
+p_miss
+
+ggplot2::ggsave(
+filename = here::here("reports", "figures", "missingness_plot.png"),
+plot = p_miss,
+width = 8,
+height = 4
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Duplicate rows check
+# -------------------------------------------------------------------
+
+#Count duplicated rows (exact duplicates)
+dup_count <- nrow(df_raw) - nrow(dplyr::distinct(df_raw))
+
+dup_summary <- tibble::tibble(
+duplicated_rows = dup_count,
+duplicated_pct = 100 * dup_count / nrow(df_raw)
+)
+
+dup_summary
+
+# Save duplicates summary
+readr::write_csv(
+dup_summary,
+here::here("reports", "results", "duplicates_summary.csv")
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Create derived/interpretable variables
+# -------------------------------------------------------------------
+
+# Create derived variables for interpretability
+# age_years: convert age from days to years
+# bmi: body mass index derived from weight and height
+# cardio: labeled target for readability
+df <- df_raw %>%
+dplyr::mutate(
+age_years = age / 365.25,
+bmi = weight / ((height / 100)^2),
+cardio = factor(cardio, levels = c(0, 1), labels = c("No CVD", "CVD"))
+)
+
+# Preview
+head(df)
+```
+```{r }
+# -------------------------------------------------------------------
+# Categorical and ordinal variables sanity check
+# -------------------------------------------------------------------
+
+# Summarise levels and counts for categorical/ordinal variables. This validates encodings and class distribution.
+cat_vars <- c("gender", "cholesterol", "gluc", "smoke", "alco", "active", "cardio")
+
+levels_summary <- purrr::map_dfr(cat_vars, function(v) {
+
+  # Count levels for the selected variable
+  tmp <- df %>%
+    dplyr::count(.data[[v]], name = "n")
+
+  # Standardize output schema (variable, level, n)
+  tmp %>%
+    dplyr::transmute(
+      variable = v,
+      level = as.character(.data[[v]]),  # <-- key fix
+      n = n
+    )
+})
+
+levels_summary
+
+# Save levels summary
+readr::write_csv(
+  levels_summary,
+  here::here("reports", "results", "categorical_levels_summary.csv")
+)
+
+
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Target distribution
+# -------------------------------------------------------------------
+
+# Compute class balance for the target variable
+target_summary <- df %>%
+dplyr::count(cardio) %>%
+dplyr::mutate(pct = 100 * n / sum(n))
+
+target_summary
+
+#Save target distribution
+readr::write_csv(
+target_summary,
+here::here("reports", "results", "target_distribution.csv")
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Plot class balance for quick visualization
+# -------------------------------------------------------------------
+p_target <- ggplot2::ggplot(target_summary, aes(x = cardio, y = n, fill = cardio)) +
+  ggplot2::geom_col(width = 0.6) +
+  ggplot2::geom_text(aes(label = paste0(pct, " %")), vjust = -0.4) +
+  ggplot2::scale_fill_manual(
+    values = c("No CVD" = "steelblue", "CVD" = "firebrick"),
+    guide = "none"
+  ) +
+  ggplot2::labs(title = "Distribución de la variable objetivo (cardio)", x = "Diagnóstico", y = "Número de casos") + 
+  ggplot2::theme_minimal(base_size = 12) +
+  ggplot2::theme(plot.title = element_text(hjust = 0.5)) +
+  ggplot2::scale_y_continuous(expand = expansion(mult = c(0, 0.1)))
+
+p_target
+
+ggplot2::ggsave(
+filename = here::here("reports", "figures", "target_distribution.png"),
+plot = p_target,
+width = 7,
+height = 4
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Plausibility checks
+# -------------------------------------------------------------------
+
+# Define plausibility rules (broad, conservative ranges). Only flag values here, no records are removed at this stage.
+plausibility_rules <- list(
+ap_hi_min = 70, ap_hi_max = 250,
+ap_lo_min = 40, ap_lo_max = 200,
+height_min = 120, height_max = 220,
+weight_min = 30, weight_max = 200,
+bmi_min = 10, bmi_max = 60,
+age_min = 18, age_max = 100
+)
+
+plausibility_rules
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Apply plausibility flags.
+# Blood pressure:
+# - Systolic should be greater than diastolic
+# - Values outside broad ranges are flagged
+# -------------------------------------------------------------------
+df_flags <- df %>%
+mutate(
+flag_ap = ap_hi <= ap_lo |
+ap_hi < plausibility_rules$ap_hi_min | ap_hi > plausibility_rules$ap_hi_max |
+ap_lo < plausibility_rules$ap_lo_min | ap_lo > plausibility_rules$ap_lo_max,
+flag_height = height < plausibility_rules$height_min | height > plausibility_rules$height_max,
+flag_weight = weight < plausibility_rules$weight_min | weight > plausibility_rules$weight_max,
+flag_bmi = bmi < plausibility_rules$bmi_min | bmi > plausibility_rules$bmi_max,
+flag_age = age_years < plausibility_rules$age_min | age_years > plausibility_rules$age_max
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Summarise flagged records (counts and percentages)
+# -------------------------------------------------------------------
+flags_summary <- df_flags %>%
+dplyr::summarise(
+ap_flags = sum(flag_ap, na.rm = TRUE),
+height_flags = sum(flag_height, na.rm = TRUE),
+weight_flags = sum(flag_weight, na.rm = TRUE),
+bmi_flags = sum(flag_bmi, na.rm = TRUE),
+age_flags = sum(flag_age, na.rm = TRUE)
+) %>%
+dplyr::mutate(
+ap_flags_pct = 100 * ap_flags / nrow(df_flags),
+height_flags_pct = 100 * height_flags / nrow(df_flags),
+weight_flags_pct = 100 * weight_flags / nrow(df_flags),
+bmi_flags_pct = 100 * bmi_flags / nrow(df_flags),
+age_flags_pct = 100 * age_flags / nrow(df_flags)
+)
+
+flags_summary
+
+#Save plausibility flags summary
+readr::write_csv(
+flags_summary,
+here::here("reports", "results", "plausibility_flags_summary.csv")
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# General report
+# -------------------------------------------------------------------
+
+# Build a small object with key outputs for quick reporting
+key_findings <- list(
+dimensions = dims,
+missing_top = missing_summary %>% dplyr::slice_head(n = 5),
+duplicates = dup_summary,
+target = target_summary,
+plausibility_flags = flags_summary
+)
+
+key_findings
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Export an interim dataset with derived variables included.
+# No cleaning is applied in Data Understanding
+# -------------------------------------------------------------------
+out_path <- here::here("data", "interim", "cardio_interim_r.csv")
+readr::write_csv(df, out_path)
+```
+
