@@ -171,12 +171,14 @@ here::here("reports", "results", "duplicates_summary.csv")
 # Create derived variables for interpretability
 # age_years: convert age from days to years
 # bmi: body mass index derived from weight and height
-# cardio: labeled target for readability
+# Create cardio_label as factor for readability
+# add gender_label for traceability
 df <- df_raw %>%
 dplyr::mutate(
 age_years = age / 365.25,
 bmi = weight / ((height / 100)^2),
-cardio = factor(cardio, levels = c(0, 1), labels = c("No CVD", "CVD"))
+cardio_label = factor(cardio, levels = c(0, 1), labels = c("No CVD", "CVD")),
+gender_label = factor(gender, levels = c(1, 2), labels = c("Female", "Male"))
 )
 
 # Preview
@@ -188,7 +190,7 @@ head(df)
 # -------------------------------------------------------------------
 
 # Summarise levels and counts for categorical/ordinal variables. This validates encodings and class distribution.
-cat_vars <- c("gender", "cholesterol", "gluc", "smoke", "alco", "active", "cardio")
+cat_vars <- c("gender", "gender_label", "cholesterol", "gluc", "smoke", "alco", "active", "cardio", "cardio_label")
 
 levels_summary <- purrr::map_dfr(cat_vars, function(v) {
 
@@ -223,7 +225,7 @@ readr::write_csv(
 
 # Compute class balance for the target variable
 target_summary <- df %>%
-dplyr::count(cardio) %>%
+dplyr::count(cardio_label) %>%
 dplyr::mutate(pct = 100 * n / sum(n))
 
 target_summary
@@ -239,7 +241,7 @@ here::here("reports", "results", "target_distribution.csv")
 # -------------------------------------------------------------------
 # Plot class balance for quick visualization
 # -------------------------------------------------------------------
-p_target <- ggplot2::ggplot(target_summary, aes(x = cardio, y = n, fill = cardio)) +
+p_target <- ggplot2::ggplot(target_summary, aes(x = cardio_label, y = n, fill = cardio_label)) +
   ggplot2::geom_col(width = 0.6) +
   ggplot2::geom_text(aes(label = paste0(pct, " %")), vjust = -0.4) +
   ggplot2::scale_fill_manual(
@@ -350,6 +352,8 @@ key_findings
 # No cleaning is applied in Data Understanding
 # -------------------------------------------------------------------
 out_path <- here::here("data", "interim", "cardio_interim_r.csv")
+out_flags_path <- here::here("data", "interim", "cardio_interim_r_flags.csv")
 readr::write_csv(df, out_path)
+readr::write_csv(df_flags, out_flags_path)
 ```
 
