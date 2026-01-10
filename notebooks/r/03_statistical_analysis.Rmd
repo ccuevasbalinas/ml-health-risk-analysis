@@ -1,0 +1,500 @@
+---
+title: "03 - Statistical Analysis"
+---
+
+```{r setup}
+# -------------------------------------------------------------------
+# Global chunk options
+# -------------------------------------------------------------------
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center"
+)
+
+# -------------------------------------------------------------------
+# Load required libraries
+# NOTE: Install missing packages with:
+# install.packages(c("tidyverse","here","janitor","broom","scales"))
+# -------------------------------------------------------------------
+library(tidyverse)
+library(here)
+library(janitor)
+library(broom)
+library(scales)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Define paths
+# -------------------------------------------------------------------
+interim_flags_path <- here("data", "interim", "cardio_interim_r_flags.csv")
+interim_path <- here("data", "interim", "cardio_interim_r.csv")
+
+results_dir <- here("reports", "results")
+figures_dir <- here("reports", "figures")
+
+if (!dir.exists(results_dir)) 
+  dir.create(results_dir, recursive = TRUE)
+if (!dir.exists(figures_dir)) 
+  dir.create(figures_dir, recursive = TRUE)
+
+list(
+  interim_flags_path = interim_flags_path,
+  interim_path = interim_path,
+  results_dir = results_dir,
+  figures_dir = figures_dir
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Helper utilities
+# -------------------------------------------------------------------
+save_csv <- function(df, filename) {
+  readr::write_csv(df, here("reports", "results", filename))
+}
+
+save_plot <- function(p, filename, width = 8, height = 5) {
+  ggplot2::ggsave(
+    filename = here("reports", "figures", filename),
+    plot = p,
+    width = width,
+    height = height
+  )
+}
+
+# Standardized Mean Difference (SMD) for continuous variables
+smd <- function(x, g01) {
+  x0 <- x[g01 == 0]
+  x1 <- x[g01 == 1]
+  m0 <- mean(x0, na.rm = TRUE)
+  m1 <- mean(x1, na.rm = TRUE)
+  s0 <- sd(x0, na.rm = TRUE)
+  s1 <- sd(x1, na.rm = TRUE)
+  sp <- sqrt((s0^2 + s1^2) / 2)
+  (m1 - m0) / sp
+}
+
+# Cramer's V for chi-square association
+cramers_v <- function(tbl) {
+  chi <- suppressWarnings(chisq.test(tbl, correct = FALSE))
+  n <- sum(tbl)
+  r <- nrow(tbl)
+  c <- ncol(tbl)
+  v <- sqrt(as.numeric(chi$statistic) / (n * (min(r - 1, c - 1))))
+  list(v = v, p_value = as.numeric(chi$p.value), statistic = as.numeric(chi$statistic), df = as.numeric(chi$parameter))
+}
+
+# Odds ratio + CI from 2x2 table (Woolf/log OR approximation)
+or_2x2 <- function(a, b, c, d) {
+  # a=exposed&case, b=exposed&control, c=unexposed&case, d=unexposed&control
+  # Add 0.5 continuity correction if any cell is 0
+  if (any(c(a,b,c,d) == 0)) {
+    a <- a + 0.5; b <- b + 0.5; c <- c + 0.5; d <- d + 0.5
+  }
+  or <- (a*d)/(b*c)
+  se <- sqrt(1/a + 1/b + 1/c + 1/d)
+  ci_low <- exp(log(or) - 1.96*se)
+  ci_high <- exp(log(or) + 1.96*se)
+  tibble(or = or, ci_low = ci_low, ci_high = ci_high)
+}
+
+# Winsorize using fixed bounds (e.g., plausibility bounds) for sensitivity checks
+winsorize_bounds <- function(x, lower, upper) {
+  pmax(pmin(x, upper), lower)
+}
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Load interim dataset
+# Prefer flags dataset; fallback to non-flags dataset
+# -------------------------------------------------------------------
+if (file.exists(interim_flags_path)) {
+  df <- readr::read_csv(interim_flags_path, show_col_types = FALSE) %>%
+    janitor::clean_names()
+  message("Loaded: cardio_interim_r_flags.csv (with plausibility flags).")
+} else if (file.exists(interim_path)) {
+  df <- readr::read_csv(interim_path, show_col_types = FALSE) %>%
+    janitor::clean_names()
+  warning("Loaded: cardio_interim_r.csv (NO plausibility flags found). Some sensitivity analyses will be skipped.")
+} else {
+  stop("No interim dataset found.")
+}
+
+glimpse(df)
+```
+
+## 1. Objective and statistical approach
+
+This notebook complements the EDA by adding **formal statistical tests and effect sizes** to quantify associations between predictors and the binary target \texttt{cardio}.
+
+Given the large sample size, emphasis is placed on:
+- **Effect sizes** (not only p-values),
+- **Robust comparisons** for numeric variables (non-parametric tests when appropriate),
+- **Multiple-testing correction** for families of hypotheses,
+- **Sensitivity analyses** to assess the impact of potentially non-plausible measurements (flags).
+
+## 2. Data preparation (types, labels, and flags)
+
+```{r }
+# -------------------------------------------------------------------
+# Type casting and labels aligned with notebooks 01 and 02
+# -------------------------------------------------------------------
+df_sa <- df %>%
+  mutate(
+    cardio = as.integer(cardio),                 # 0/1
+    cardio_label = factor(cardio_label, levels = c("No CVD", "CVD")),
+    gender = as.integer(gender),
+    gender_label = factor(gender_label, levels = c("Female", "Male")),
+
+    cholesterol = factor(cholesterol, levels = c(1,2,3),
+                         labels = c("Normal","Above normal","Well above normal"),
+                         ordered = TRUE),
+    gluc = factor(gluc, levels = c(1,2,3),
+                  labels = c("Normal","Above normal","Well above normal"),
+                  ordered = TRUE),
+
+    smoke = factor(smoke, levels = c(0,1), labels = c("No","Yes")),
+    alco  = factor(alco,  levels = c(0,1), labels = c("No","Yes")),
+    active = factor(active, levels = c(0,1), labels = c("No","Yes"))
+  )
+
+num_vars <- c("age_years","height","weight","bmi","ap_hi","ap_lo")
+cat_vars <- c("gender_label","cholesterol","gluc","smoke","alco","active")
+
+flag_vars <- intersect(c("flag_ap","flag_height","flag_weight","flag_bmi","flag_age"), names(df_sa))
+if (length(flag_vars) > 0) {
+  df_sa <- df_sa %>% mutate(across(all_of(flag_vars), as.logical))
+}
+
+list(num_vars = num_vars, cat_vars = cat_vars, flag_vars = flag_vars)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Sample size by target
+# -------------------------------------------------------------------
+df_sa %>%
+  count(cardio_label) %>%
+  mutate(pct = 100 * n / sum(n))
+```
+
+## 3. Numeric variables vs target: robust tests + effect sizes
+
+For each numeric variable:
+- Wilcoxon rank-sum test (non-parametric),
+- Hodges–Lehmann location shift estimate (when available),
+- Standardized mean difference (SMD) as an effect size.
+
+```{r }
+numeric_tests <- purrr::map_dfr(num_vars, function(v) {
+
+  x <- df_sa[[v]]
+  g <- df_sa$cardio
+
+  # Wilcoxon with CI for location shift (Hodges-Lehmann) where possible
+  w <- suppressWarnings(wilcox.test(x ~ g, conf.int = TRUE, exact = FALSE))
+
+  tibble(
+    variable = v,
+    n_total = sum(!is.na(x)),
+    mean_no_cvd = mean(x[g == 0], na.rm = TRUE),
+    mean_cvd = mean(x[g == 1], na.rm = TRUE),
+    median_no_cvd = median(x[g == 0], na.rm = TRUE),
+    median_cvd = median(x[g == 1], na.rm = TRUE),
+    smd = smd(x, g),
+    wilcox_statistic = as.numeric(w$statistic),
+    p_value = as.numeric(w$p.value),
+    hl_shift = if (!is.null(w$estimate)) as.numeric(w$estimate) else NA_real_,
+    hl_ci_low = if (!is.null(w$conf.int)) as.numeric(w$conf.int[1]) else NA_real_,
+    hl_ci_high = if (!is.null(w$conf.int)) as.numeric(w$conf.int[2]) else NA_real_
+  )
+}) %>%
+  mutate(p_adj_bh = p.adjust(p_value, method = "BH")) %>%
+  arrange(p_value)
+
+numeric_tests
+save_csv(numeric_tests, "stat_numeric_tests_wilcox_smd.csv")
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Forest-style plot for SMD (direction: positive => higher in CVD)
+# -------------------------------------------------------------------
+p_smd <- numeric_tests %>%
+  mutate(variable = factor(variable, levels = rev(variable))) %>%
+  ggplot(aes(x = smd, y = variable)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_point() +
+  labs(
+    title = "Effect size (SMD) by numeric variable",
+    x = "Standardized Mean Difference (CVD - No CVD)",
+    y = NULL
+  ) +
+  theme_minimal(base_size = 12)
+
+p_smd
+save_plot(p_smd, "stat_smd_numeric_variables.png", width = 8, height = 4.5)
+```
+
+## 4. Categorical variables vs target: chi-square + Cramer's V
+
+For each categorical variable:
+- chi-square test of independence,
+- Cramer's V as effect size.
+
+```{r }
+cat_tests <- purrr::map_dfr(cat_vars, function(v) {
+  tab <- table(df_sa[[v]], df_sa$cardio_label)
+  cv <- cramers_v(tab)
+
+  tibble(
+    variable = v,
+    chi2 = cv$statistic,
+    df = cv$df,
+    p_value = cv$p_value,
+    cramers_v = cv$v
+  )
+}) %>%
+  mutate(p_adj_bh = p.adjust(p_value, method = "BH")) %>%
+  arrange(p_value)
+
+cat_tests
+save_csv(cat_tests, "stat_categorical_chi2_cramersv.csv")
+```
+
+```{r }
+p_v <- cat_tests %>%
+  mutate(variable = factor(variable, levels = rev(variable))) %>%
+  ggplot(aes(x = cramers_v, y = variable)) +
+  geom_point() +
+  labs(
+    title = "Effect size (Cramer's V) for categorical variables",
+    x = "Cramer's V",
+    y = NULL
+  ) +
+  theme_minimal(base_size = 12)
+
+p_v
+save_plot(p_v, "stat_cramersv_categorical.png", width = 8, height = 4.5)
+p_v
+```
+
+## 5. Ordinal trend tests (cholesterol, gluc)
+
+Because cholesterol and glucose are ordinal (1 < 2 < 3), we run a trend test using \texttt{prop.trend.test} on the proportion of CVD across ordered levels.
+
+```{r }
+trend_test_one <- function(var_factor) {
+  levs <- levels(var_factor)
+  # counts of CVD (success) and totals per level
+  tmp <- df_sa %>%
+    group_by(.data[[deparse(substitute(var_factor))]]) %>%
+    summarise(
+      success = sum(cardio == 1, na.rm = TRUE),
+      total = n(),
+      .groups = "drop"
+    )
+
+  # If grouping column is unnamed due to NSE, rebuild using explicit mapping below
+  tmp
+}
+
+# Explicit (stable) implementation:
+trend_tbl <- purrr::map_dfr(c("cholesterol","gluc"), function(v) {
+  tmp <- df_sa %>%
+    group_by(.data[[v]]) %>%
+    summarise(
+      success = sum(cardio == 1, na.rm = TRUE),
+      total = n(),
+      .groups = "drop"
+    ) %>%
+    arrange(.data[[v]])
+
+  # prop.trend.test requires numeric scores; default is 1:k in order
+  pt <- prop.trend.test(tmp$success, tmp$total)
+
+  tibble(
+    variable = v,
+    chi2_trend = as.numeric(pt$statistic),
+    df = as.numeric(pt$parameter),
+    p_value = as.numeric(pt$p.value)
+  )
+}) %>%
+  mutate(p_adj_bh = p.adjust(p_value, method = "BH"))
+
+trend_tbl
+save_csv(trend_tbl, "stat_trend_tests_ordinal.csv")
+```
+
+## 6. Odds ratios (univariate logistic regression)
+
+Univariate logistic models are fitted to quantify association as odds ratios (OR). This is complementary to ML modeling and is used here for statistical interpretation.
+
+```{r }
+univ_vars <- c(
+  "age_years","bmi","ap_hi","ap_lo",
+  "gender_label","cholesterol","gluc",
+  "smoke","alco","active"
+)
+
+univ_models <- purrr::map_dfr(univ_vars, function(v) {
+
+  f <- as.formula(paste0("cardio ~ ", v))
+
+  # Fit with more iterations just in case
+  m <- glm(f, data = df_sa, family = binomial(),
+           control = glm.control(maxit = 100))
+
+  # Wald CI on the log-odds scale, then exponentiate -> OR
+  coefs <- coef(summary(m))
+  terms <- rownames(coefs)
+  terms <- terms[terms != "(Intercept)"]
+
+  out <- purrr::map_dfr(terms, function(t) {
+    est <- coefs[t, "Estimate"]
+    se  <- coefs[t, "Std. Error"]
+    p   <- coefs[t, "Pr(>|z|)"]
+
+    tibble(
+      predictor = v,
+      term = t,
+      estimate = exp(est),
+      conf.low = exp(est - 1.96 * se),
+      conf.high = exp(est + 1.96 * se),
+      p.value = p
+    )
+  })
+
+  out
+})
+
+univ_models
+save_csv(univ_models, "stat_logistic_univariate_or.csv")
+```
+
+## 7. Multivariable logistic regression (association adjusted)
+
+We fit an adjusted model as a classical statistical baseline (not an ML model):
+\[
+\texttt{cardio} \sim \texttt{age\_years} + \texttt{gender} + \texttt{bmi} + \texttt{ap\_hi} + \texttt{ap\_lo} + \texttt{cholesterol} + \texttt{gluc} + \texttt{smoke} + \texttt{alco} + \texttt{active}.
+\]
+
+Because blood pressure contains extreme outliers, we perform a sensitivity analysis:
+- Model A: full dataset (raw values).
+- Model B: winsorized blood pressure using conservative plausibility bounds.
+- Model C (if flags exist): exclude records flagged by plausibility rules.
+
+```{r }
+# -------------------------------------------------------------
+# Helper: tidy ORs with WALD CI (avoids profile.glm)
+# -------------------------------------------------------------
+tidy_or_wald <- function(fit, model_name) {
+
+  if (!inherits(fit, "glm")) {
+    stop("tidy_or_wald() esperaba un objeto glm. Clase recibida: ", paste(class(fit), collapse = ", "))
+  }
+
+  coefs <- coef(summary(fit))
+  terms <- rownames(coefs)
+  terms <- terms[terms != "(Intercept)"]
+
+  conv <- if (!is.null(fit$converged)) fit$converged else NA
+  it   <- if (!is.null(fit$iter)) fit$iter else NA
+
+  purrr::map_dfr(terms, function(t) {
+    est <- coefs[t, "Estimate"]
+    se  <- coefs[t, "Std. Error"]
+    p   <- coefs[t, "Pr(>|z|)"]
+
+    tibble(
+      model = model_name,
+      term = t,
+      estimate = exp(est),
+      conf.low = exp(est - 1.96 * se),
+      conf.high = exp(est + 1.96 * se),
+      p.value = p,
+      converged = conv,
+      iter = it
+    )
+  })
+}
+
+# -------------------------------------------------------------
+# Model A (raw)
+# -------------------------------------------------------------
+m_a <- glm(
+  cardio ~ age_years + gender_label + bmi + ap_hi + ap_lo + cholesterol + gluc + smoke + alco + active,
+  data = df_sa, family = binomial(),
+  control = glm.control(maxit = 200)
+)
+res_a <- tidy_or_wald(m_a, "A_raw")
+
+# -------------------------------------------------------------
+# Model B (winsorized BP, conservative bounds)
+# -------------------------------------------------------------
+plausibility_rules <- list(
+  ap_hi_min = 70, ap_hi_max = 250,
+  ap_lo_min = 40, ap_lo_max = 200
+)
+
+df_b <- df_sa %>%
+  mutate(
+    ap_hi_w = pmax(pmin(ap_hi, plausibility_rules$ap_hi_max), plausibility_rules$ap_hi_min),
+    ap_lo_w = pmax(pmin(ap_lo, plausibility_rules$ap_lo_max), plausibility_rules$ap_lo_min)
+  )
+
+m_b <- glm(
+  cardio ~ age_years + gender_label + bmi + ap_hi_w + ap_lo_w + cholesterol + gluc + smoke + alco + active,
+  data = df_b, family = binomial(),
+  control = glm.control(maxit = 200)
+)
+res_b <- tidy_or_wald(m_b, "B_winsor_bp")
+
+# -------------------------------------------------------------
+# Model C (exclude flagged records, if flags exist)
+# -------------------------------------------------------------
+if (length(flag_vars) > 0) {
+  df_c <- df_sa %>% filter(if_all(all_of(flag_vars), ~ . == FALSE))
+  m_c <- glm(
+    cardio ~ age_years + gender_label + bmi + ap_hi + ap_lo + cholesterol + gluc + smoke + alco + active,
+    data = df_c, family = binomial(),
+    control = glm.control(maxit = 200)
+  )
+  res_c <- tidy_or_wald(m_c, "C_exclude_flags")
+} else {
+  res_c <- tibble()
+}
+
+multi_models <- bind_rows(res_a, res_b, res_c) %>%
+  arrange(model, p.value)
+
+multi_models
+save_csv(multi_models, "stat_logistic_multivariable_or_sensitivity.csv")
+```
+
+```{r }
+# Forest plot for Model B (winsorized) as default interpretable version
+plot_df <- multi_models %>%
+  filter(model == "B_winsor_bp") %>%
+  mutate(term = factor(term, levels = rev(term)))
+
+p_or <- ggplot(plot_df, aes(x = estimate, y = term)) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  geom_point() +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high), height = 0.2) +
+  scale_x_log10(labels = label_number()) +
+  labs(
+    title = "Adjusted odds ratios (Model B: winsorized blood pressure)",
+    x = "Odds ratio (log scale)",
+    y = NULL
+  ) +
+  theme_minimal(base_size = 12)
+
+p_or
+save_plot(p_or, "stat_logistic_multivariable_or_forest.png", width = 9, height = 6)
+```
+
