@@ -1,0 +1,647 @@
+---
+title: "02 - Exploratory Data Analysis (EDA)"
+---
+
+## SET UP
+
+```{r }
+# -------------------------------------------------------------------
+# Global chunk options
+# -------------------------------------------------------------------
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center"
+)
+
+# -------------------------------------------------------------------
+# Load required libraries
+# NOTE: Install missing packages with:
+# install.packages(c("tidyverse","here","janitor","skimr","scales","GGally","corrplot","broom"))
+# -------------------------------------------------------------------
+library(tidyverse)
+library(here)
+library(janitor)
+library(skimr)
+library(scales)
+library(GGally)
+library(corrplot)
+library(broom)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Define paths
+# -------------------------------------------------------------------
+interim_flags_path <- here("data", "interim", "cardio_interim_r_flags.csv")
+interim_path <- here("data", "interim", "cardio_interim_r.csv")
+
+results_dir <- here("reports", "results")
+figures_dir <- here("reports", "figures")
+
+if (!dir.exists(results_dir)) 
+  dir.create(results_dir, recursive = TRUE)
+if (!dir.exists(figures_dir)) 
+  dir.create(figures_dir, recursive = TRUE)
+
+list(
+  interim_flags_path = interim_flags_path,
+  interim_path = interim_path,
+  results_dir = results_dir,
+  figures_dir = figures_dir
+)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Helper utilities
+# -------------------------------------------------------------------
+save_plot <- function(p, filename, width = 8, height = 5) {
+  ggplot2::ggsave(
+    filename = here("reports", "figures", filename),
+    plot = p,
+    width = width,
+    height = height
+  )
+}
+
+save_csv <- function(df, filename) {
+  readr::write_csv(df, here("reports", "results", filename))
+}
+
+# A small helper to compute IQR outlier thresholds
+iqr_bounds <- function(x, k = 1.5) {
+  q1 <- quantile(x, 0.25, na.rm = TRUE)
+  q3 <- quantile(x, 0.75, na.rm = TRUE)
+  iqr <- q3 - q1
+  tibble(
+    q1 = q1,
+    q3 = q3,
+    iqr = iqr,
+    lower = q1 - k * iqr,
+    upper = q3 + k * iqr
+  )
+}
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Load interim dataset
+# - Prefer cardio_interim_r_flags.csv (includes plausibility flags)
+# - Fallback to cardio_interim_r.csv (no flags) with a warning
+# -------------------------------------------------------------------
+if (file.exists(interim_flags_path)) {
+  df <- readr::read_csv(interim_flags_path, show_col_types = FALSE) %>%
+    janitor::clean_names()
+  message("Loaded: cardio_interim_r_flags.csv (with plausibility flags).")
+} else if (file.exists(interim_path)) {
+  df <- readr::read_csv(interim_path, show_col_types = FALSE) %>%
+    janitor::clean_names()
+  warning("Loaded: cardio_interim_r.csv (NO plausibility flags found). Consider running notebook 01 to generate cardio_interim_r_flags.csv.")
+} else {
+  stop("No interim dataset found. Expected at: data/interim/cardio_interim_r_flags.csv (preferred) or data/interim/cardio_interim_r.csv")
+}
+
+head(df)
+```
+
+## EDA PREPARATION 
+
+```{r }
+# -------------------------------------------------------------------
+# Ensure expected columns exist
+# Notebook 01 changes:
+# - cardio is numeric (0/1)
+# - cardio_label exists (No CVD / CVD)
+# - gender_label exists (Female / Male)
+# -------------------------------------------------------------------
+required_cols <- c("id", "cardio", "cardio_label", "gender", "gender_label",
+                   "age_years", "height", "weight", "bmi", "ap_hi", "ap_lo",
+                   "cholesterol", "gluc", "smoke", "alco", "active")
+
+missing_cols <- setdiff(required_cols, names(df))
+if (length(missing_cols) > 0) {
+  warning(paste("Missing expected columns:", paste(missing_cols, collapse = ", ")))
+}
+
+df_eda <- df %>%
+  mutate(
+    # Target: keep both numeric (cardio) and labeled factor (cardio_label)
+    cardio = as.integer(cardio),
+    cardio_label = factor(cardio_label, levels = c("No CVD", "CVD")),
+
+    # Gender: keep original coding and use label for plots
+    gender = as.integer(gender),
+    gender_label = factor(gender_label, levels = c("Female", "Male")),
+
+    # Ordinal variables as ordered factors (1 < 2 < 3)
+    cholesterol = factor(cholesterol, levels = c(1, 2, 3),
+                         labels = c("Normal", "Above normal", "Well above normal"),
+                         ordered = TRUE),
+    gluc = factor(gluc, levels = c(1, 2, 3),
+                  labels = c("Normal", "Above normal", "Well above normal"),
+                  ordered = TRUE),
+
+    # Binary lifestyle as factors for readability
+    smoke = factor(smoke, levels = c(0, 1), labels = c("No", "Yes")),
+    alco  = factor(alco,  levels = c(0, 1), labels = c("No", "Yes")),
+    active = factor(active, levels = c(0, 1), labels = c("No", "Yes"))
+  )
+
+# Quick check (target balance)
+df_eda %>%
+  count(cardio_label) %>%
+  mutate(pct = 100 * n / sum(n))
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Define variable sets for analysis
+# -------------------------------------------------------------------
+num_vars <- c("age_years", "height", "weight", "bmi", "ap_hi", "ap_lo")
+cat_vars <- c("gender_label", "cholesterol", "gluc", "smoke", "alco", "active")
+target_label <- "cardio_label"
+target_numeric <- "cardio"
+
+flag_vars <- intersect(c("flag_ap", "flag_height", "flag_weight", "flag_bmi", "flag_age"), names(df_eda))
+
+list(
+  num_vars = num_vars,
+  cat_vars = cat_vars,
+  target_label = target_label,
+  target_numeric = target_numeric,
+  flag_vars = flag_vars
+)
+```
+```{r }
+# -------------------------------------------------------------------
+# Gender coding sanity check (exploratory)
+# If labels exist, show mean height/weight by gender code and label.
+# -------------------------------------------------------------------
+df_eda %>%
+  group_by(gender, gender_label) %>%
+  summarise(
+    n = n(),
+    mean_height_cm = mean(height, na.rm = TRUE),
+    mean_weight_kg = mean(weight, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(gender)
+```
+
+## GENERAL PROFILING AND DESCRIPTIVE STATISTICS
+
+```{r }
+# -------------------------------------------------------------------
+# Skim summary (overall profiling)
+# -------------------------------------------------------------------
+skim_summary <- skimr::skim(df_eda)
+skim_summary
+```
+```{r }
+# -------------------------------------------------------------------
+# Descriptive statistics for numeric variables
+# -------------------------------------------------------------------
+num_summary <- df_eda %>%
+  summarise(across(all_of(num_vars), list(
+    n = ~sum(!is.na(.)),
+    mean = ~mean(., na.rm = TRUE),
+    sd = ~sd(., na.rm = TRUE),
+    p05 = ~quantile(., 0.05, na.rm = TRUE),
+    p25 = ~quantile(., 0.25, na.rm = TRUE),
+    p50 = ~quantile(., 0.50, na.rm = TRUE),
+    p75 = ~quantile(., 0.75, na.rm = TRUE),
+    p95 = ~quantile(., 0.95, na.rm = TRUE),
+    min = ~min(., na.rm = TRUE),
+    max = ~max(., na.rm = TRUE)
+  ), .names = "{.col}__{.fn}"))
+
+num_summary_long <- num_summary %>%
+  pivot_longer(cols = everything(),
+               names_to = c("variable", "stat"),
+               names_sep = "__",
+               values_to = "value") %>%
+  pivot_wider(names_from = stat, values_from = value) %>%
+  arrange(variable)
+
+num_summary_long
+save_csv(num_summary_long, "eda_numeric_descriptives.csv")
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Categorical frequencies (overall)
+# -------------------------------------------------------------------
+cat_summary <- purrr::map_dfr(cat_vars, function(v) {
+  df_eda %>%
+    count(.data[[v]], name = "n") %>%
+    mutate(
+      variable = v,
+      pct = 100 * n / sum(n),
+      level = as.character(.data[[v]])   # <- key fix
+    ) %>%
+    select(variable, level, n, pct)
+})
+
+cat_summary
+save_csv(cat_summary, "eda_categorical_frequencies.csv")
+```
+
+## DATA QUALITY
+
+```{r }
+# -------------------------------------------------------------------
+# Plausibility flags summary (if present)
+# -------------------------------------------------------------------
+if (length(flag_vars) > 0) {
+
+  flags_summary <- df_eda %>%
+    summarise(across(all_of(flag_vars), list(
+      n = ~sum(. == TRUE, na.rm = TRUE),
+      pct = ~100 * sum(. == TRUE, na.rm = TRUE) / n()
+    ), .names = "{.col}__{.fn}")) %>%
+    pivot_longer(everything(),
+                 names_to = c("flag", "stat"),
+                 names_sep = "__",
+                 values_to = "value") %>%
+    pivot_wider(names_from = stat, values_from = value) %>%
+    arrange(desc(pct))
+
+  flags_summary
+  save_csv(flags_summary, "eda_plausibility_flags_overall.csv")
+
+  # Flags by target (CVD vs No CVD)
+  flags_by_target <- df_eda %>%
+    group_by(.data[[target_label]]) %>%
+    summarise(across(all_of(flag_vars), ~mean(. == TRUE, na.rm = TRUE), .names = "{.col}_rate"),
+              n = n(),
+              .groups = "drop") %>%
+    pivot_longer(cols = ends_with("_rate"),
+                 names_to = "flag",
+                 values_to = "rate") %>%
+    mutate(flag = str_replace(flag, "_rate$", ""))
+
+  flags_by_target
+  save_csv(flags_by_target, "eda_plausibility_flags_by_target.csv")
+
+  p_flags <- ggplot(flags_by_target, aes(x = flag, y = rate, fill = .data[[target_label]])) +
+    geom_col(position = "dodge") +
+    scale_y_continuous(labels = percent_format(accuracy = 0.1)) +
+    labs(
+      title = "Tasa de registros marcados por flags de plausibilidad (por diagnóstico)",
+      x = "Flag",
+      y = "Proporción marcada",
+      fill = "Diagnóstico"
+    ) +
+    theme_minimal(base_size = 12) +
+    theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+  p_flags
+  save_plot(p_flags, "eda_flags_by_target.png", width = 8.5, height = 4.5)
+} else {
+  message("No plausibility flags found in the loaded dataset.")
+}
+```
+
+## UNIVARIATE DISTRIBUTIONS
+```{r }
+# -------------------------------------------------------------------
+# Histograms + density for numeric variables
+# -------------------------------------------------------------------
+plot_hist_density <- function(data, var) {
+  ggplot(data, aes(x = .data[[var]])) +
+    geom_histogram(aes(y = after_stat(density)), bins = 50) +
+    geom_density(linewidth = 0.8) +
+    labs(
+      title = paste("Distribución de", var),
+      x = var, y = "Densidad"
+    ) +
+    theme_minimal(base_size = 12)
+}
+
+for (v in num_vars) {
+  p <- plot_hist_density(df_eda, v)
+  print(p)
+  save_plot(p, paste0("eda_dist_", v, ".png"), width = 8, height = 4.5)
+}
+```
+
+## STRATIFIED DISTRIBUTIONS BY TARGET (CVD VS NO CVD)
+
+```{r }
+# -------------------------------------------------------------------
+# Boxplots by target for numeric variables (using cardio_label)
+# -------------------------------------------------------------------
+plot_box_by_target <- function(data, var, target = "cardio_label") {
+  ggplot(data, aes(x = .data[[target]], y = .data[[var]])) +
+    geom_boxplot(outlier.alpha = 0.25) +
+    labs(
+      title = paste(var, "por", target),
+      x = "Diagnóstico", y = var
+    ) +
+    theme_minimal(base_size = 12)
+}
+
+for (v in num_vars) {
+  p <- plot_box_by_target(df_eda, v, target_label)
+  print(p)
+  save_plot(p, paste0("eda_box_", v, "_by_target.png"), width = 7, height = 4.5)
+}
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Density plots by target (good for seeing distribution shifts)
+# -------------------------------------------------------------------
+plot_density_by_target <- function(data, var, target = "cardio_label") {
+  ggplot(data, aes(x = .data[[var]], fill = .data[[target]])) +
+    geom_density(alpha = 0.35) +
+    labs(
+      title = paste("Densidad de", var, "por diagnóstico"),
+      x = var, y = "Densidad", fill = "Diagnóstico"
+    ) +
+    theme_minimal(base_size = 12)
+}
+
+for (v in c("age_years", "bmi", "ap_hi", "ap_lo")) {
+  p <- plot_density_by_target(df_eda, v, target_label)
+  print(p)
+  save_plot(p, paste0("eda_density_", v, "_by_target.png"), width = 7.5, height = 4.5)
+}
+```
+
+## RELATIONSHIPS AMONG NUMERIC VARIABLES (CORRELATION AND SCATTER PLOTS)
+
+```{r }
+# -------------------------------------------------------------------
+# Correlation matrix (Spearman is robust for non-normality and ordinal patterns)
+# -------------------------------------------------------------------
+corr_method <- "spearman"
+corr_mat <- cor(df_eda %>% select(all_of(num_vars)), use = "pairwise.complete.obs", method = corr_method)
+
+corr_tbl <- as.data.frame(corr_mat) %>%
+  rownames_to_column("variable") %>%
+  pivot_longer(-variable, names_to = "variable_2", values_to = "corr") %>%
+  arrange(desc(abs(corr)))
+
+head(corr_tbl, 20)
+save_csv(corr_tbl, "eda_correlation_spearman_long.csv")
+
+# Save the correlation plot as PNG (corrplot uses base graphics)
+png(filename = here("reports", "figures", "eda_corrplot_spearman.png"),
+    width = 900, height = 750, res = 120)
+corrplot::corrplot(corr_mat, method = "color", type = "upper", tl.cex = 0.8)
+dev.off()
+
+# Also display in the notebook
+corrplot::corrplot(corr_mat, method = "color", type = "upper", tl.cex = 0.8)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Relationship between systolic and diastolic blood pressure
+# Highlight inconsistent cases if flag_ap exists
+# -------------------------------------------------------------------
+if ("flag_ap" %in% names(df_eda)) {
+  p_bp <- ggplot(df_eda, aes(x = ap_lo, y = ap_hi, color = cardio_label, shape = flag_ap)) +
+    geom_point(alpha = 0.25) +
+    geom_abline(intercept = 0, slope = 1, linetype = "dashed") +
+    labs(
+      title = "Relación entre presión sistólica (ap_hi) y diastólica (ap_lo)",
+      subtitle = "La línea discontinua marca ap_hi = ap_lo; flag_ap destaca casos potencialmente inconsistentes",
+      x = "ap_lo (diastólica, mmHg)", y = "ap_hi (sistólica, mmHg)", color = "Diagnóstico", shape = "flag_ap"
+    ) +
+    theme_minimal(base_size = 12)
+} else {
+  p_bp <- ggplot(df_eda, aes(x = ap_lo, y = ap_hi, color = cardio_label)) +
+    geom_point(alpha = 0.25) +
+    geom_abline(intercept = 0, slope = 1, linetype = "dashed") +
+    labs(
+      title = "Relación entre presión sistólica (ap_hi) y diastólica (ap_lo)",
+      subtitle = "La línea discontinua marca ap_hi = ap_lo (casos clínicamente inconsistentes quedan por debajo)",
+      x = "ap_lo (diastólica, mmHg)", y = "ap_hi (sistólica, mmHg)", color = "Diagnóstico"
+    ) +
+    theme_minimal(base_size = 12)
+}
+
+p_bp
+save_plot(p_bp, "eda_scatter_ap_hi_vs_ap_lo.png", width = 7.8, height = 5.2)
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Pairwise plot matrix (sampling for performance)
+# If flags exist, optionally drop BP-inconsistent cases for clearer visualization.
+# -------------------------------------------------------------------
+set.seed(42)
+
+df_for_pairs <- df_eda
+if ("flag_ap" %in% names(df_for_pairs)) {
+  df_for_pairs <- df_for_pairs %>% filter(!flag_ap)
+}
+
+df_sample <- df_for_pairs %>% sample_n(size = min(3000, nrow(df_for_pairs)))
+
+p_pairs <- GGally::ggpairs(
+  df_sample,
+  columns = match(c("age_years", "bmi", "ap_hi", "ap_lo"), names(df_sample)),
+  aes(color = cardio_label, alpha = 0.25)
+) +
+  theme_minimal(base_size = 10)
+
+p_pairs
+ggplot2::ggsave(
+  filename = here("reports", "figures", "eda_ggpairs_sample.png"),
+  plot = p_pairs,
+  width = 10,
+  height = 10
+)
+```
+
+## ASSOCIATION BETWEEN CATEGORICAL VARIABLES AND THE TARGET
+
+```{r }
+# -------------------------------------------------------------------
+# Chi-square tests for categorical variables vs target (cardio_label)
+# -------------------------------------------------------------------
+cat_target_tests <- purrr::map_dfr(cat_vars, function(v) {
+  tab <- table(df_eda[[v]], df_eda[[target_label]])
+  test <- suppressWarnings(chisq.test(tab))
+  tibble(
+    variable = v,
+    statistic = unname(test$statistic),
+    df = unname(test$parameter),
+    p_value = unname(test$p.value)
+  )
+})
+
+cat_target_tests <- cat_target_tests %>%
+  mutate(p_value_adj = p.adjust(p_value, method = "BH")) %>%
+  arrange(p_value)
+
+cat_target_tests
+save_csv(cat_target_tests, "eda_chi_square_categorical_vs_target.csv")
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Barplots: prevalence (CVD rate) within each category
+# Compute rate using numeric cardio (0/1)
+# -------------------------------------------------------------------
+plot_prevalence <- function(data, var) {
+  tmp <- data %>%
+    group_by(.data[[var]]) %>%
+    summarise(
+      n = n(),
+      cvd_rate = mean(.data[[target_numeric]] == 1, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  ggplot(tmp, aes(x = .data[[var]], y = cvd_rate)) +
+    geom_col() +
+    scale_y_continuous(labels = percent_format(accuracy = 1)) +
+    labs(
+      title = paste("Prevalencia de CVD por", var),
+      x = var, y = "Proporción con CVD"
+    ) +
+    theme_minimal(base_size = 12)
+}
+
+for (v in cat_vars) {
+  p <- plot_prevalence(df_eda, v)
+  print(p)
+  save_plot(p, paste0("eda_prevalence_by_", v, ".png"), width = 7, height = 4.5)
+}
+```
+
+## COMPARISON OF STATISTICS BY DIAGNOSIS (NUMERIC VARIABLES)
+
+```{r }
+# -------------------------------------------------------------------
+# Compare numeric variables by target (cardio_label)
+# -------------------------------------------------------------------
+group_num <- df_eda %>%
+  group_by(.data[[target_label]]) %>%
+  summarise(across(all_of(num_vars), list(
+    mean = ~mean(., na.rm = TRUE),
+    sd   = ~sd(., na.rm = TRUE),
+    median = ~median(., na.rm = TRUE),
+    p25 = ~quantile(., 0.25, na.rm = TRUE),
+    p75 = ~quantile(., 0.75, na.rm = TRUE)
+  ), .names = "{.col}__{.fn}"), .groups = "drop") %>%
+  rename(cardio_label = 1)
+
+group_num_long <- group_num %>%
+  pivot_longer(-cardio_label, names_to = c("variable","stat"), names_sep="__") %>%
+  pivot_wider(names_from = stat, values_from = value) %>%
+  arrange(variable, cardio_label)
+
+group_num_long
+save_csv(group_num_long, "eda_numeric_by_target_summary.csv")
+```
+
+## OUTLIERS AND INCONSISTENCIES: EXPLORATION (NO CLEANING APPLIED)
+
+```{r }
+# -------------------------------------------------------------------
+# IQR outlier counts for numeric variables
+# -------------------------------------------------------------------
+outlier_tbl <- purrr::map_dfr(num_vars, function(v) {
+  bounds <- iqr_bounds(df_eda[[v]], k = 1.5)
+  tibble(
+    variable = v,
+    lower = bounds$lower,
+    upper = bounds$upper,
+    n_outliers = sum(df_eda[[v]] < bounds$lower | df_eda[[v]] > bounds$upper, na.rm = TRUE),
+    pct_outliers = 100 * n_outliers / nrow(df_eda)
+  )
+}) %>%
+  arrange(desc(pct_outliers))
+
+outlier_tbl
+save_csv(outlier_tbl, "eda_outliers_iqr_summary.csv")
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Blood pressure inconsistency: ap_hi <= ap_lo
+# -------------------------------------------------------------------
+bp_inconsistency <- df_eda %>%
+  summarise(
+    n_inconsistent = sum(ap_hi <= ap_lo, na.rm = TRUE),
+    pct_inconsistent = 100 * n_inconsistent / n()
+  )
+
+bp_inconsistency
+save_csv(bp_inconsistency, "eda_bp_inconsistency_summary.csv")
+
+bp_examples <- df_eda %>%
+  filter(ap_hi <= ap_lo) %>%
+  select(id, age_years, gender_label, ap_hi, ap_lo, cholesterol, gluc, bmi, cardio_label, any_of(flag_vars)) %>%
+  arrange(ap_hi, desc(ap_lo)) %>%
+  slice_head(n = 15)
+
+bp_examples
+save_csv(bp_examples, "eda_bp_inconsistency_examples_top15.csv")
+```
+
+```{r }
+# -------------------------------------------------------------------
+# Anthropometrics: quantiles for height/weight/BMI extremes
+# -------------------------------------------------------------------
+anthro_quantiles <- df_eda %>%
+  summarise(across(all_of(c("height","weight","bmi")), list(
+    p001 = ~quantile(., 0.001, na.rm = TRUE),
+    p01  = ~quantile(., 0.01, na.rm = TRUE),
+    p99  = ~quantile(., 0.99, na.rm = TRUE),
+    p999 = ~quantile(., 0.999, na.rm = TRUE)
+  ), .names = "{.col}__{.fn}")) %>%
+  pivot_longer(cols = everything(),
+               names_to = c("variable","stat"),
+               names_sep = "__",
+               values_to = "value") %>%
+  pivot_wider(names_from = stat, values_from = value) %>%
+  arrange(variable)
+
+anthro_quantiles
+save_csv(anthro_quantiles, "eda_anthropometrics_quantiles.csv")
+```
+
+## OPTIONAL COMPARISON: WITH VS WITHOUT FLAGGED RECORDS (DESCRIPTIVE ONLY)
+
+```{r }
+if (length(flag_vars) > 0) {
+
+  df_eda <- df_eda %>%
+    mutate(any_flag = if_else(rowSums(across(all_of(flag_vars), ~. == TRUE), na.rm = TRUE) > 0, TRUE, FALSE))
+
+  clean_compare <- df_eda %>%
+    group_by(any_flag, cardio_label) %>%
+    summarise(
+      n = n(),
+      mean_age = mean(age_years, na.rm = TRUE),
+      mean_bmi = mean(bmi, na.rm = TRUE),
+      mean_ap_hi = mean(ap_hi, na.rm = TRUE),
+      mean_ap_lo = mean(ap_lo, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  clean_compare
+  save_csv(clean_compare, "eda_clean_vs_flagged_summary.csv")
+
+  p_anyflag <- ggplot(df_eda, aes(x = cardio_label, fill = any_flag)) +
+    geom_bar(position = "fill") +
+    scale_y_continuous(labels = percent_format(accuracy = 1)) +
+    labs(
+      title = "Proporción de registros marcados (cualquier flag) por diagnóstico",
+      x = "Diagnóstico",
+      y = "Proporción",
+      fill = "Cualquier flag"
+    ) +
+    theme_minimal(base_size = 12)
+
+  p_anyflag
+  save_plot(p_anyflag, "eda_anyflag_by_target.png", width = 7.5, height = 4.2)
+}
+```
