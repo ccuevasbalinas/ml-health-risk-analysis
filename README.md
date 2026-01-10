@@ -1,6 +1,6 @@
 # ML Health Risk Analysis
 
-This repository contains the development of a Data Science project focused on the predictive and exploratory analysis of risk factors associated with chronic diseases, with a particular emphasis on cardiovascular disease.
+This repository contains the development of a Data Science project focused on the predictive and exploratory analysis of risk factors associated with cardiovascular diseases.
 
 The project aims to build an integrated analytical system that combines supervised machine learning models (for individual risk prediction) with unsupervised techniques (for pattern discovery and patient profiling), providing actionable insights for preventive and personalized medicine.
 
