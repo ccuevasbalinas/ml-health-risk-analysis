@@ -311,8 +311,19 @@ if (length(flag_vars) > 0) {
 # -------------------------------------------------------------------
 plot_hist_density <- function(data, var) {
   ggplot(data, aes(x = .data[[var]])) +
-    geom_histogram(aes(y = after_stat(density)), bins = 50) +
-    geom_density(linewidth = 0.8) +
+    geom_histogram(
+      aes(y = after_stat(density)),
+      bins = 50,
+      fill = "steelblue",
+      color = "white",
+      alpha = 0.75
+    ) +
+    geom_density(
+      linewidth = 0.9,
+      color = "firebrick",
+      fill = "firebrick",
+      alpha = 0.20
+    ) +
     labs(
       title = paste("Distribución de", var),
       x = var, y = "Densidad"
@@ -325,6 +336,7 @@ for (v in num_vars) {
   print(p)
   save_plot(p, paste0("eda_dist_", v, ".png"), width = 8, height = 4.5)
 }
+
 ```
 
 ## STRATIFIED DISTRIBUTIONS BY TARGET (CVD VS NO CVD)
@@ -490,17 +502,31 @@ save_csv(cat_target_tests, "eda_chi_square_categorical_vs_target.csv")
 # Compute rate using numeric cardio (0/1)
 # -------------------------------------------------------------------
 plot_prevalence <- function(data, var) {
+
   tmp <- data %>%
     group_by(.data[[var]]) %>%
     summarise(
       n = n(),
       cvd_rate = mean(.data[[target_numeric]] == 1, na.rm = TRUE),
       .groups = "drop"
-    )
+    ) %>%
+    mutate(level = as.character(.data[[var]]))
 
-  ggplot(tmp, aes(x = .data[[var]], y = cvd_rate)) +
+  # Base colors + additional (extend if needed)
+  base_palette <- c(
+    "steelblue", "firebrick", "darkgreen", "goldenrod",
+    "purple", "orange", "turquoise4", "grey40", "brown"
+  )
+
+  # Create a palette exactly as long as the number of categories
+  levs <- tmp$level
+  pal <- rep(base_palette, length.out = length(levs))
+  names(pal) <- levs
+
+  ggplot(tmp, aes(x = .data[[var]], y = cvd_rate, fill = level)) +
     geom_col() +
     scale_y_continuous(labels = percent_format(accuracy = 1)) +
+    scale_fill_manual(values = pal, guide = "none") +
     labs(
       title = paste("Prevalencia de CVD por", var),
       x = var, y = "Proporción con CVD"
