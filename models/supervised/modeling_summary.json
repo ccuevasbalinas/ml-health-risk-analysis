@@ -1,0 +1,28 @@
+{
+  "model_name": "xgb",
+  "test_metrics": {
+    "roc_auc": 0.8009049860097912,
+    "ap": 0.7843354439352632,
+    "accuracy": 0.7353571428571428,
+    "f1": 0.7242688100022326,
+    "precision": 0.7554727526781556,
+    "recall": 0.6955403087478559
+  },
+  "features": [
+    "age_years",
+    "gender",
+    "height",
+    "weight",
+    "bmi",
+    "ap_hi",
+    "ap_lo",
+    "pulse_pressure",
+    "cholesterol",
+    "gluc",
+    "smoke",
+    "alco",
+    "active",
+    "hypertension"
+  ],
+  "random_state": 42
+}
