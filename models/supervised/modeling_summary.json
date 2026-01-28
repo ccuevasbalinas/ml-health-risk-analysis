@@ -1,12 +1,12 @@
 {
   "model_name": "xgb",
   "test_metrics": {
-    "roc_auc": 0.8009049860097912,
-    "ap": 0.7843354439352632,
-    "accuracy": 0.7353571428571428,
-    "f1": 0.7242688100022326,
-    "precision": 0.7554727526781556,
-    "recall": 0.6955403087478559
+    "roc_auc": 0.8011332513904494,
+    "ap": 0.7852945050197856,
+    "accuracy": 0.7343571428571428,
+    "f1": 0.7234738642278237,
+    "precision": 0.7539129087246242,
+    "recall": 0.6953973699256718
   },
   "features": [
     "age_years",
@@ -14,6 +14,7 @@
     "height",
     "weight",
     "bmi",
+    "map",
     "ap_hi",
     "ap_lo",
     "pulse_pressure",
@@ -24,5 +25,7 @@
     "active",
     "hypertension"
   ],
-  "random_state": 42
+  "random_state": 42,
+  "decision_threshold": 0.35,
+  "threshold_selection": "max_f1_on_train_oof"
 }
